@@ -179,4 +179,8 @@ std::unique_ptr<Command> PlaneStroke::finish(const std::string& label) {
     return std::make_unique<WorkplaneImageCommand>(label, planeId_, before_, *t);
 }
 
+void PlaneStroke::cancel() {
+    if (auto* t = target()) *t = before_;
+}
+
 }  // namespace xeldi

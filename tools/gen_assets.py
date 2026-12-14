@@ -395,6 +395,22 @@ def main():
             img = scale(small, size // 16)
         img.save(out / "xeldi.png")
 
+    # Iconos del lanzador de Android (pixel art: solo escalas enteras, centrado si hace falta).
+    android_sizes = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
+    for density, size in android_sizes.items():
+        out = ROOT / "android" / "res" / f"mipmap-{density}"
+        out.mkdir(parents=True, exist_ok=True)
+        if size % 32 == 0:
+            img = scale(icon, size // 32)
+        elif size == 48:
+            img = scale(small, 3)
+        else:  # 72 y 144: el mayor multiplo de 32 que cabe, centrado
+            inner = scale(icon, size // 32)
+            img = Image.new("RGBA", (size, size))
+            off = (size - inner.width) // 2
+            img.alpha_composite(inner, (off, off))
+        img.save(out / "ic_launcher.png")
+
     for name, fn in UI_ICONS.items():
         fn().save(ASSETS / "ui" / f"{name}.png")
     # Hoja de previsualizacion para el README.

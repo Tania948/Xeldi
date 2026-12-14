@@ -59,6 +59,14 @@ cd packaging/arch
 makepkg -si
 ```
 
+### Android (tablet)
+
+Cada cambio en `main` genera un APK en GitHub Actions (workflow **Android APK**, artefacto
+`Xeldi-android-arm64`). Descárgalo, ábrelo en la tablet y acepta instalar apps de origen desconocido.
+Detalles, gestos y cómo compilarlo a mano: [docs/ANDROID.md](docs/ANDROID.md).
+
+En escritorio puedes probar la misma interfaz táctil con `./build/src/app/xeldi --tablet`.
+
 ### Compilar a mano
 
 ```bash
@@ -115,7 +123,7 @@ La entrada de puntero (`PointerInput`) ya trae presión y botón primario/secund
 - Selección y transformaciones (mover, rotar, espejo), capas de grupo, cels enlazadas.
 - Exportar GIF y glTF; importar hojas de sprites.
 - Paletas (.gpl/.hex), atajos configurables, compresión Zstandard opcional en `.xeldi`.
-- Interfaz táctil para tablets (Linux táctil primero; Android/iPadOS después).
+- Interfaz táctil: ya hay modo tablet y APK de Android (ver docs/ANDROID.md); falta iPadOS y una UI pensada para teléfono.
 
 ## Licencia
 

@@ -24,8 +24,10 @@ inline const QColor kCheckA{0xFF, 0xF8, 0xFA};
 inline const QColor kCheckB{0xF6, 0xE4, 0xEA};
 inline const QColor kWorkspace{0xEB, 0xD9, 0xE0};
 
-void apply(QApplication& app);
+/// `touch` = interfaz de tablet: controles mas grandes para dedos y lapiz.
+void apply(QApplication& app, bool touch = false);
 QString styleSheet();
+QString touchStyleSheet();
 /// Icono pixel art de :/ui/<name>.png escalado sin suavizado.
 QIcon icon(const QString& name);
 

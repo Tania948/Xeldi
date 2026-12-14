@@ -1,0 +1,103 @@
+name: Android APK
+
+# Compila Xeldi para tablets Android (arm64) con Qt for Android y sube el APK
+# como artefacto. En etiquetas v* tambien lo adjunta al release.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  QT_VERSION: 6.8.3
+  NDK_VERSION: 26.1.10909125   # NDK r26b, el que pide Qt 6.8
+  ANDROID_PLATFORM: android-34
+  BUILD_TOOLS: 34.0.0
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Cache de Qt
+        id: qt-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/Qt
+          key: qt-${{ env.QT_VERSION }}-android-arm64-gcc64-v1
+
+      - name: Instalar Qt (escritorio + Android arm64)
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        run: |
+          pip install --user "aqtinstall>=3.2"
+          python3 -m aqt install-qt linux desktop "$QT_VERSION" linux_gcc_64 -O ~/Qt
+          python3 -m aqt install-qt linux android "$QT_VERSION" android_arm64_v8a -O ~/Qt
+
+      - name: SDK y NDK de Android
+        run: |
+          SDKM="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" --install "ndk;$NDK_VERSION" "platforms;$ANDROID_PLATFORM" "build-tools;$BUILD_TOOLS" > /dev/null
+          sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Configurar
+        run: |
+          ~/Qt/$QT_VERSION/android_arm64_v8a/bin/qt-cmake -S . -B build-android -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DQT_HOST_PATH=$HOME/Qt/$QT_VERSION/gcc_64 \
+            -DANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" \
+            -DANDROID_NDK_ROOT="$ANDROID_SDK_ROOT/ndk/$NDK_VERSION" \
+            -DXELDI_BUILD_TESTS=OFF
+
+      - name: Compilar APK
+        run: cmake --build build-android --target apk
+
+      - name: Firmar APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          UNSIGNED=$(find build-android -path '*outputs/apk/release/*.apk' | head -n1)
+          test -n "$UNSIGNED" || { echo "No se encontro el APK"; find build-android -name '*.apk'; exit 1; }
+          BT="$ANDROID_SDK_ROOT/build-tools/$BUILD_TOOLS"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > xeldi.keystore
+            ALIAS="${KEY_ALIAS:-xeldi}"
+            PASS="$KEYSTORE_PASS"
+          else
+            # Sin secretos: llave temporal. El APK se instala, pero para actualizar
+            # hay que desinstalar la version anterior (ver docs/ANDROID.md).
+            echo "::warning::Sin ANDROID_KEYSTORE_BASE64: se firma con una llave temporal."
+            PASS=xeldi-temporal
+            ALIAS=xeldi
+            keytool -genkeypair -keystore xeldi.keystore -storepass "$PASS" -keypass "$PASS" \
+              -alias "$ALIAS" -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=Xeldi CI" -noprompt
+          fi
+          "$BT/zipalign" -f -p 4 "$UNSIGNED" aligned.apk
+          "$BT/apksigner" sign --ks xeldi.keystore --ks-pass "pass:$PASS" --ks-key-alias "$ALIAS" \
+            --out Xeldi-arm64.apk aligned.apk
+          "$BT/apksigner" verify --print-certs Xeldi-arm64.apk
+          rm -f xeldi.keystore aligned.apk
+          ls -la Xeldi-arm64.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Xeldi-android-arm64
+          path: Xeldi-arm64.apk
+
+      - name: Adjuntar al release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Xeldi-arm64.apk

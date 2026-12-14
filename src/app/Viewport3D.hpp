@@ -5,6 +5,9 @@
 #include <QWidget>
 #include <optional>
 
+class QTouchEvent;
+
+#include "app/TouchInput.hpp"
 #include "editor/Editor.hpp"
 #include "engine3d/SoftwareRenderer.hpp"
 
@@ -30,12 +33,15 @@ protected:
     void mouseReleaseEvent(QMouseEvent*) override;
     void wheelEvent(QWheelEvent*) override;
     void leaveEvent(QEvent*) override;
+    void tabletEvent(QTabletEvent*) override;
+    bool event(QEvent*) override;
 
 private:
     int rw() const { return std::max(1, width() / scale_); }
     int rh() const { return std::max(1, height() / scale_); }
     PointerInput toRender(QPointF p, bool primary) const;
     void updateHover(QPointF p);
+    bool touchEvent(QTouchEvent* e);
 
     Editor& ed_;
     int sub_ = 0;
@@ -44,6 +50,11 @@ private:
     enum class Drag { None, Tool, Orbit, Pan } drag_ = Drag::None;
     QPoint lastMouse_;
     std::optional<IVec3> hover_;
+
+    enum class TouchMode { None, Tool, Orbit, Navigate };
+    TouchMode touchMode_ = TouchMode::None;
+    TouchTracker touch_;
+    bool stylusDown_ = false;
 };
 
 }  // namespace xeldi::ui

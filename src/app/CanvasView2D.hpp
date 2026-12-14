@@ -4,9 +4,11 @@
 #include <QImage>
 #include <QWidget>
 
+#include "app/TouchInput.hpp"
 #include "editor/Editor.hpp"
 
-class QGestureEvent;
+class QTouchEvent;
+class QNativeGestureEvent;
 
 namespace xeldi::ui {
 
@@ -36,12 +38,16 @@ protected:
     void keyReleaseEvent(QKeyEvent*) override;
     void resizeEvent(QResizeEvent*) override;
     void leaveEvent(QEvent*) override;
+    void tabletEvent(QTabletEvent*) override;
     bool event(QEvent*) override;
 
 private:
     QPointF toCanvas(QPointF widgetPos) const;
     void rebuildCache();
-    bool gestureEvent(QGestureEvent* e);
+    bool touchEvent(QTouchEvent* e);
+    void nativeGesture(QNativeGestureEvent* e);
+    void setHover(QPointF canvasPos);
+    void snapZoom();
 
     Editor& ed_;
     int sub_ = 0;
@@ -52,6 +58,14 @@ private:
     QPoint lastMouse_;
     QPoint hover_{-1, -1};
     QImage frameCache_, onionCache_;
+
+    // Tactil / lapiz
+    enum class TouchMode { None, Draw, Navigate };
+    TouchMode touchMode_ = TouchMode::None;
+    TouchTracker touch_;
+    bool stylusDown_ = false;
+    bool stylusEraser_ = false;
+    Tool2D toolBeforeEraser_ = Tool2D::Pencil;
 };
 
 }  // namespace xeldi::ui

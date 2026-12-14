@@ -2,6 +2,9 @@
 
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPointingDevice>
+#include <QTabletEvent>
+#include <QTouchEvent>
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
@@ -16,8 +19,10 @@ Viewport3D::Viewport3D(Editor& ed, QWidget* parent) : QWidget(parent), ed_(ed) {
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
     setAttribute(Qt::WA_OpaquePaintEvent);
+    setAttribute(Qt::WA_AcceptTouchEvents);
     setMinimumSize(200, 200);
     setCursor(Qt::CrossCursor);
+    connect(&TouchPrefs::instance(), &TouchPrefs::changed, this, qOverload<>(&QWidget::update));
     sub_ = ed_.subscribe([this](unsigned f) {
         if (f & (ChangeScene3D | ChangeDocument | ChangeHistory | ChangeSelection)) update();
     });
@@ -62,7 +67,11 @@ void Viewport3D::paintEvent(QPaintEvent*) {
     p.setPen(theme::kText);
     p.drawText(box, Qt::AlignCenter, text);
 
-    QString help = tr("Rueda: zoom · Botón central/derecho: orbitar · Shift: desplazar");
+    QString help = TouchPrefs::instance().tabletMode()
+                       ? (TouchPrefs::instance().stylusOnly()
+                              ? tr("Lápiz: herramienta · 1 dedo: orbitar · 2 dedos: zoom y mover")
+                              : tr("1 dedo: herramienta · 2 dedos: zoom y mover · 3 dedos: orbitar"))
+                       : tr("Rueda: zoom · Botón central/derecho: orbitar · Shift: desplazar");
     p.setPen(QColor(0x8C, 0x74, 0x80));
     p.drawText(QRect(10, height() - fm.height() - 8, width() - 20, fm.height() + 4), Qt::AlignLeft, help);
     p.setPen(QPen(theme::kPlum, 2));
@@ -135,6 +144,107 @@ void Viewport3D::wheelEvent(QWheelEvent* e) {
 void Viewport3D::leaveEvent(QEvent*) {
     hover_.reset();
     update();
+}
+
+bool Viewport3D::event(QEvent* e) {
+    switch (e->type()) {
+        case QEvent::TouchBegin:
+        case QEvent::TouchUpdate:
+        case QEvent::TouchEnd:
+        case QEvent::TouchCancel:
+            return touchEvent(static_cast<QTouchEvent*>(e));
+        default:
+            return QWidget::event(e);
+    }
+}
+
+void Viewport3D::tabletEvent(QTabletEvent* e) {
+    e->accept();
+    TouchPrefs::instance().noteStylusSeen();
+    float pressure = float(std::clamp(e->pressure(), 0.0, 1.0));
+    auto in = [&] {
+        PointerInput p = toRender(e->position(), !isEraserTip(e) && !(e->buttons() & Qt::RightButton));
+        p.pressure = pressure;
+        return p;
+    };
+    switch (e->type()) {
+        case QEvent::TabletPress:
+            if (touchMode_ == TouchMode::Tool) ed_.cancelStroke3D();
+            touchMode_ = TouchMode::None;
+            setFocus();
+            stylusDown_ = true;
+            ed_.beginStroke3D(in(), rw(), rh());
+            break;
+        case QEvent::TabletMove:
+            if (stylusDown_) ed_.moveStroke3D(in(), rw(), rh());
+            updateHover(e->position());
+            break;
+        case QEvent::TabletRelease:
+            if (stylusDown_) ed_.endStroke3D();
+            stylusDown_ = false;
+            break;
+        default:
+            break;
+    }
+}
+
+bool Viewport3D::touchEvent(QTouchEvent* e) {
+    if (e->device() && e->device()->type() != QInputDevice::DeviceType::TouchScreen) return QWidget::event(e);
+    if (e->type() == QEvent::TouchCancel) {
+        if (touchMode_ == TouchMode::Tool) ed_.cancelStroke3D();
+        touchMode_ = TouchMode::None;
+        touch_.reset();
+        return true;
+    }
+    if (stylusDown_) return true;
+    if (e->type() == QEvent::TouchBegin) {
+        touch_.reset();
+        touchMode_ = TouchMode::None;
+        setFocus();
+    }
+    int prev = touch_.fingers();
+    int n = touch_.update(e->points());
+    const bool stylusOnly = TouchPrefs::instance().stylusOnly();
+    auto& cam = ed_.camera();
+
+    if (touchMode_ == TouchMode::None && n >= 1) {
+        if (n == 1 && !stylusOnly) {
+            touchMode_ = TouchMode::Tool;
+            ed_.beginStroke3D(toRender(touch_.centroid(), true), rw(), rh());
+        } else {
+            touchMode_ = n == 1 ? TouchMode::Orbit : TouchMode::Navigate;
+        }
+    } else if (touchMode_ == TouchMode::Tool && n >= 2) {
+        ed_.cancelStroke3D();
+        touchMode_ = TouchMode::Navigate;
+    } else if (touchMode_ == TouchMode::Tool && n == 1) {
+        ed_.moveStroke3D(toRender(touch_.centroid(), true), rw(), rh());
+        updateHover(touch_.centroid());
+    } else if (n >= 1 && n == prev) {
+        QPointF d = touch_.deltaCentroid();
+        // 1 dedo (con rechazo de palma) o 3 dedos: orbitar. 2 dedos: pellizco + mover.
+        if ((touchMode_ == TouchMode::Orbit && n == 1) || n >= 3) {
+            orbitCamera(cam, float(-d.x() * 0.5), float(d.y() * 0.5));
+        } else if (n == 2) {
+            double s = touch_.deltaScale();
+            if (std::fabs(s - 1.0) > 1e-4) zoomCamera(cam, float(1.0 / s));
+            panCamera(cam, float(d.x()), float(d.y()), height());
+        }
+        if (n >= 2) touchMode_ = TouchMode::Navigate;
+        ed_.cameraChanged();
+    }
+
+    if (e->type() == QEvent::TouchEnd || n == 0) {
+        if (touchMode_ == TouchMode::Tool) {
+            ed_.endStroke3D();
+        } else if (touch_.isTap()) {  // 2 dedos = deshacer, 3 = rehacer
+            if (touch_.maxFingers() == 2) ed_.undo();
+            else if (touch_.maxFingers() == 3) ed_.redo();
+        }
+        touchMode_ = TouchMode::None;
+        touch_.reset();
+    }
+    return true;
 }
 
 }  // namespace xeldi::ui
