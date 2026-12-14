@@ -19,10 +19,15 @@ class Viewport3D;
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
+    /// En modo tablet (Android o --tablet) la interfaz usa iconos grandes, un menu
+    /// compacto ☰ en lugar de la barra de menus y paneles agrupados en pestanas.
     explicit MainWindow(QWidget* parent = nullptr);
+    bool isTabletLayout() const { return tablet_; }
     ~MainWindow() override;
     bool openFile(const QString& path);
     void loadExample();
+    /// Carga la copia de recuperacion si existe; si no, el ejemplo.
+    void loadStartupDocument();
     Editor& editor() { return ed_; }
 
 protected:
@@ -33,6 +38,7 @@ private:
     void buildMenus();
     void buildToolBars();
     void buildDocks();
+    void buildTabletBar();
     void refreshActions();
     void updateTitle();
     QAction* act(const std::string& id);
@@ -49,8 +55,14 @@ private:
     void exportSpritesheet();
     void exportObj();
     void about();
+    void showStatus(const QString& text);
+    /// Android: guarda una copia de recuperacion cuando la app pasa a segundo plano.
+    void saveRecovery();
+    bool restoreRecovery();
 
     Editor ed_;
+    bool tablet_ = false;
+    class QMenu* mainMenu_ = nullptr;  ///< menu compacto (modo tablet)
     int sub_ = 0;
     CanvasView2D* canvas_ = nullptr;
     Viewport3D* viewport_ = nullptr;

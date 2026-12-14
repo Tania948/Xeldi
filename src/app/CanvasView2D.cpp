@@ -1,10 +1,12 @@
 #include "app/CanvasView2D.hpp"
 
-#include <QGestureEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QNativeGestureEvent>
 #include <QPainter>
-#include <QPinchGesture>
+#include <QPointingDevice>
+#include <QTabletEvent>
+#include <QTouchEvent>
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
@@ -21,7 +23,6 @@ CanvasView2D::CanvasView2D(Editor& ed, QWidget* parent) : QWidget(parent), ed_(e
     setFocusPolicy(Qt::StrongFocus);
     setAttribute(Qt::WA_OpaquePaintEvent);
     setAttribute(Qt::WA_AcceptTouchEvents);
-    grabGesture(Qt::PinchGesture);
     setMinimumSize(200, 200);
     setCursor(Qt::CrossCursor);
     sub_ = ed_.subscribe([this](unsigned f) {
@@ -128,7 +129,26 @@ void CanvasView2D::paintEvent(QPaintEvent*) {
     }
 }
 
-static PointerInput pointer(QPointF c, bool primary) { return PointerInput{float(c.x()), float(c.y()), 1.0f, primary}; }
+static PointerInput pointer(QPointF c, bool primary, float pressure = 1.0f) {
+    return PointerInput{float(c.x()), float(c.y()), pressure, primary};
+}
+
+void CanvasView2D::setHover(QPointF c) {
+    QPoint h(int(std::floor(c.x())), int(std::floor(c.y())));
+    if (h == hover_) return;
+    hover_ = h;
+    bool inside = h.x() >= 0 && h.y() >= 0 && h.x() < ed_.doc().width && h.y() < ed_.doc().height;
+    emit hoverPixelChanged(h.x(), h.y(), inside);
+    update();
+}
+
+void CanvasView2D::snapZoom() {
+    // Tras pellizcar, volver a un zoom entero para que los pixeles queden nitidos.
+    if (zoom_ >= 2 && std::fabs(zoom_ - std::round(zoom_)) > 0.01f) {
+        QPointF center(width() / 2.0, height() / 2.0);
+        setZoom(std::round(zoom_), center);
+    }
+}
 
 void CanvasView2D::mousePressEvent(QMouseEvent* e) {
     setFocus();
@@ -152,13 +172,7 @@ void CanvasView2D::mouseMoveEvent(QMouseEvent* e) {
         return;
     }
     QPointF c = toCanvas(e->position());
-    QPoint h(int(std::floor(c.x())), int(std::floor(c.y())));
-    if (h != hover_) {
-        hover_ = h;
-        bool inside = h.x() >= 0 && h.y() >= 0 && h.x() < ed_.doc().width && h.y() < ed_.doc().height;
-        emit hoverPixelChanged(h.x(), h.y(), inside);
-        update();
-    }
+    setHover(c);
     if (ed_.strokeActive2D()) ed_.moveStroke2D(pointer(c, !(e->buttons() & Qt::RightButton)));
 }
 
@@ -210,21 +224,129 @@ void CanvasView2D::leaveEvent(QEvent*) {
 }
 
 bool CanvasView2D::event(QEvent* e) {
-    if (e->type() == QEvent::Gesture) return gestureEvent(static_cast<QGestureEvent*>(e));
-    return QWidget::event(e);
+    switch (e->type()) {
+        case QEvent::TouchBegin:
+        case QEvent::TouchUpdate:
+        case QEvent::TouchEnd:
+        case QEvent::TouchCancel:
+            return touchEvent(static_cast<QTouchEvent*>(e));
+        case QEvent::NativeGesture:
+            nativeGesture(static_cast<QNativeGestureEvent*>(e));
+            return true;
+        default:
+            return QWidget::event(e);
+    }
 }
 
-// Pellizco con dos dedos = zoom (preparacion para tablets).
-bool CanvasView2D::gestureEvent(QGestureEvent* e) {
-    if (auto* g = static_cast<QPinchGesture*>(e->gesture(Qt::PinchGesture))) {
-        if (g->changeFlags() & QPinchGesture::ScaleFactorChanged)
-            setZoom(zoom_ * float(g->scaleFactor()), mapFromGlobal(g->centerPoint().toPoint()));
-        if (g->changeFlags() & QPinchGesture::CenterPointChanged) {
-            origin_ += g->centerPoint() - g->lastCenterPoint();
-            update();
+// Lapiz: presion, goma del lapiz = borrador, y hover si el lapiz flota sobre la pantalla.
+void CanvasView2D::tabletEvent(QTabletEvent* e) {
+    e->accept();  // sin raton sintetico
+    TouchPrefs::instance().noteStylusSeen();
+    QPointF c = toCanvas(e->position());
+    float pressure = float(std::clamp(e->pressure(), 0.0, 1.0));
+    switch (e->type()) {
+        case QEvent::TabletPress: {
+            if (touchMode_ == TouchMode::Draw) ed_.cancelStroke2D();  // la palma empezo un trazo
+            touchMode_ = TouchMode::None;
+            setFocus();
+            if (ed_.isPlaying()) ed_.setPlaying(false);
+            stylusDown_ = true;
+            stylusEraser_ = isEraserTip(e);
+            if (stylusEraser_) {
+                toolBeforeEraser_ = ed_.tool2D();
+                ed_.setTool2D(Tool2D::Eraser);
+            }
+            bool primary = !(e->buttons() & Qt::RightButton);  // boton lateral = color secundario
+            ed_.beginStroke2D(pointer(c, primary, pressure));
+            break;
         }
+        case QEvent::TabletMove:
+            setHover(c);
+            if (stylusDown_ && ed_.strokeActive2D())
+                ed_.moveStroke2D(pointer(c, !(e->buttons() & Qt::RightButton), pressure));
+            break;
+        case QEvent::TabletRelease:
+            if (stylusDown_ && ed_.strokeActive2D()) ed_.endStroke2D(pointer(c, true, pressure));
+            stylusDown_ = false;
+            if (stylusEraser_) ed_.setTool2D(toolBeforeEraser_);
+            stylusEraser_ = false;
+            break;
+        default:
+            break;
+    }
+}
+
+// Dedos: dibujar con uno (salvo "solo el lapiz dibuja"), navegar con dos, tocar
+// con dos/tres dedos = deshacer/rehacer.
+bool CanvasView2D::touchEvent(QTouchEvent* e) {
+    // Los touchpads ya mandan raton/rueda/gestos nativos: aqui solo pantallas tactiles.
+    if (e->device() && e->device()->type() != QInputDevice::DeviceType::TouchScreen) return QWidget::event(e);
+    if (e->type() == QEvent::TouchCancel) {
+        if (touchMode_ == TouchMode::Draw) ed_.cancelStroke2D();
+        touchMode_ = TouchMode::None;
+        touch_.reset();
+        return true;
+    }
+    if (stylusDown_) return true;  // el lapiz manda; ignorar la palma
+    if (e->type() == QEvent::TouchBegin) {
+        touch_.reset();
+        touchMode_ = TouchMode::None;
+        setFocus();
+    }
+    int prev = touch_.fingers();
+    int n = touch_.update(e->points());
+    const bool stylusOnly = TouchPrefs::instance().stylusOnly();
+
+    if (touchMode_ == TouchMode::None && n >= 1) {
+        if (n == 1 && !stylusOnly) {
+            if (ed_.isPlaying()) ed_.setPlaying(false);
+            touchMode_ = TouchMode::Draw;
+            ed_.beginStroke2D(pointer(toCanvas(touch_.centroid()), true));
+        } else {
+            touchMode_ = TouchMode::Navigate;
+        }
+    } else if (touchMode_ == TouchMode::Draw && n >= 2) {
+        // Era un gesto, no un trazo: deshacer lo poco que se pinto, sin historial.
+        ed_.cancelStroke2D();
+        touchMode_ = TouchMode::Navigate;
+    } else if (touchMode_ == TouchMode::Draw && n == 1) {
+        ed_.moveStroke2D(pointer(toCanvas(touch_.centroid()), true));
+    } else if (touchMode_ == TouchMode::Navigate && n >= 1 && n == prev) {
+        double s = touch_.deltaScale();
+        if (n >= 2 && std::fabs(s - 1.0) > 1e-4) {
+            QPointF anchor = touch_.centroid();
+            QPointF cpos = toCanvas(anchor);
+            zoom_ = std::clamp(float(zoom_ * s), 1.0f, 96.0f);
+            origin_ = anchor - cpos * zoom_;
+            emit zoomChanged(zoom_);
+        }
+        origin_ += touch_.deltaCentroid();
+        update();
+    }
+
+    if (e->type() == QEvent::TouchEnd || n == 0) {
+        if (touchMode_ == TouchMode::Draw && ed_.strokeActive2D()) {
+            const auto& pts = e->points();
+            QPointF last = pts.isEmpty() ? touch_.centroid() : pts.first().position();
+            ed_.endStroke2D(pointer(toCanvas(last), true));
+        } else if (touchMode_ == TouchMode::Navigate) {
+            if (touch_.isTap() && touch_.maxFingers() == 2) ed_.undo();
+            else if (touch_.isTap() && touch_.maxFingers() == 3) ed_.redo();
+            else snapZoom();
+        }
+        touchMode_ = TouchMode::None;
+        touch_.reset();
     }
     return true;
+}
+
+// Pellizco del touchpad (Wayland/macOS).
+void CanvasView2D::nativeGesture(QNativeGestureEvent* e) {
+    if (e->gestureType() == Qt::ZoomNativeGesture) {
+        setZoom(zoom_ * float(1.0 + e->value()), e->position());
+    } else if (e->gestureType() == Qt::EndNativeGesture) {
+        snapZoom();
+    }
 }
 
 }  // namespace xeldi::ui

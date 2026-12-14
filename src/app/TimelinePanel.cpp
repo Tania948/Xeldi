@@ -15,11 +15,14 @@
 #include <QScrollArea>
 #include <QSlider>
 #include <QSpinBox>
+#include <QScrollBar>
+#include <QScroller>
 #include <QToolButton>
 #include <QVBoxLayout>
 
 #include "app/QtBridge.hpp"
 #include "app/Theme.hpp"
+#include "app/TouchInput.hpp"
 
 namespace xeldi::ui {
 
@@ -196,7 +199,23 @@ TimelinePanel::TimelinePanel(Editor& ed, QWidget* parent) : QWidget(parent), ed_
     onionOpacity_->setToolTip(tr("Opacidad del onion skin"));
     bar->addWidget(onionOpacity_);
     bar->addStretch();
-    lay->addLayout(bar);
+    if (TouchPrefs::instance().tabletMode()) {
+        // En tablet la barra no cabe a lo ancho: se desliza de lado con el dedo.
+        auto* barWidget = new QWidget;
+        bar->setContentsMargins(0, 0, 0, 0);
+        barWidget->setLayout(bar);
+        auto* barScroll = new QScrollArea;
+        barScroll->setWidget(barWidget);
+        barScroll->setWidgetResizable(true);
+        barScroll->setFrameShape(QFrame::NoFrame);
+        barScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        barScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        barScroll->setFixedHeight(barWidget->sizeHint().height() + barScroll->horizontalScrollBar()->sizeHint().height());
+        QScroller::grabGesture(barScroll->viewport(), QScroller::LeftMouseButtonGesture);
+        lay->addWidget(barScroll);
+    } else {
+        lay->addLayout(bar);
+    }
 
     grid_ = new FrameGrid(ed_);
     auto* scroll = new QScrollArea;

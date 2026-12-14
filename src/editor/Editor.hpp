@@ -89,6 +89,9 @@ public:
     void beginStroke3D(const PointerInput& p, int vw, int vh);
     void moveStroke3D(const PointerInput& p, int vw, int vh);
     void endStroke3D();
+    /// Deshace el trazo 3D en curso sin registrarlo (p. ej. el dedo se volvio gesto).
+    void cancelStroke3D();
+    bool strokeActive3D() const { return voxelStroke_ || planeStroke_; }
     /// Celda que se resaltaria bajo el cursor para la herramienta actual.
     std::optional<IVec3> hoverCell(float sx, float sy, int vw, int vh) const;
 

@@ -8,7 +8,9 @@
 #include <QDialogButtonBox>
 #include <QDockWidget>
 #include <QFileDialog>
+#include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QFormLayout>
 #include <QImageReader>
 #include <QLabel>
@@ -17,8 +19,13 @@
 #include <QPixmap>
 #include <QSpinBox>
 #include <QSplitter>
+#include <QStandardPaths>
+#include <QDir>
+#include <QMenu>
+#include <QToolButton>
 #include <QStatusBar>
 #include <QToolBar>
+#include <QUrl>
 #include <QVBoxLayout>
 
 #include "app/CanvasView2D.hpp"
@@ -30,6 +37,7 @@
 #include "app/ScenePanel.hpp"
 #include "app/Theme.hpp"
 #include "app/TimelinePanel.hpp"
+#include "app/TouchInput.hpp"
 #include "app/Viewport3D.hpp"
 #include "io/MeshExporter.hpp"
 #include "io/Png.hpp"
@@ -40,8 +48,65 @@ namespace xeldi::ui {
 
 static const char* kFilter = QT_TRANSLATE_NOOP("MainWindow", "Proyecto Xeldi (*.xeldi)");
 
+// E/S de archivos con QFile: funciona con rutas normales y con las URI content://
+// que devuelve el selector de archivos de Android.
+static bool readBytes(const QString& path, std::vector<std::uint8_t>& out, QString* err) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (err) *err = f.errorString();
+        return false;
+    }
+    QByteArray b = f.readAll();
+    out.assign(b.begin(), b.end());
+    return true;
+}
+
+static bool writeBytes(const QString& path, const void* data, qsizetype size, QString* err) {
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (err) *err = f.errorString();
+        return false;
+    }
+    bool ok = f.write(static_cast<const char*>(data), size) == size;
+    if (!ok && err) *err = f.errorString();
+    return ok;
+}
+
+static bool writeBytes(const QString& path, const std::vector<std::uint8_t>& v, QString* err) {
+    return writeBytes(path, v.data(), qsizetype(v.size()), err);
+}
+
+static bool writeBytes(const QString& path, const std::string& s, QString* err) {
+    return writeBytes(path, s.data(), qsizetype(s.size()), err);
+}
+
+/// En Android el selector devuelve "content://…": no se puede escribir un archivo
+/// hermano (.json, .mtl) junto a el, hay que pedir otro destino.
+static bool isContentUri(const QString& path) { return path.startsWith(QLatin1String("content:")); }
+
+static QString siblingPath(const QString& path, const QString& ext) {
+    QFileInfo fi(path);
+    return fi.dir().filePath(fi.completeBaseName() + ext);
+}
+
+static QString displayName(const QString& path) {
+    if (isContentUri(path)) {
+        QString n = QUrl::fromPercentEncoding(path.section('/', -1).toUtf8());
+        return n.section('/', -1).section(':', -1);
+    }
+    return QFileInfo(path).fileName();
+}
+
+static QString recoveryPath() {
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QDir().mkpath(dir);
+    return QDir(dir).filePath(QStringLiteral("recuperacion.xeldi"));
+}
+
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     setWindowIcon(QIcon(":/icons/hicolor/256x256/apps/xeldi.png"));
+    tablet_ = TouchPrefs::instance().tabletMode();
+    if (tablet_) mainMenu_ = new QMenu(this);
     resize(1440, 900);
     setDockNestingEnabled(true);
 
@@ -53,6 +118,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     split->setStretchFactor(0, 3);
     split->setStretchFactor(1, 2);
     split->setChildrenCollapsible(true);
+    if (tablet_) split->setHandleWidth(14);  // facil de agarrar con el dedo
     setCentralWidget(split);
 
     buildActions();
@@ -81,8 +147,26 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         statusPos_->setText(inside ? tr("x %1  y %2").arg(x).arg(y) : QString());
     });
     connect(canvas_, &CanvasView2D::zoomChanged, this, [this](float z) {
-        statusInfo_->setText(tr("Zoom %1×").arg(double(z), 0, 'f', z < 2 ? 1 : 0));
+        QString t = tr("Zoom %1×").arg(double(z), 0, 'f', z < 2 ? 1 : 0);
+        (tablet_ ? statusPos_ : statusInfo_)->setText(t);
     });
+    if (tablet_) {
+        auto updateHint = [this] {
+            statusInfo_->setText(TouchPrefs::instance().stylusOnly()
+                                     ? tr("✎ Solo el lápiz dibuja · dedos: mover y zoom · toque con 2 dedos: deshacer")
+                                     : tr("1 dedo: dibujar · 2 dedos: mover y zoom · toque con 2 dedos: deshacer, 3: rehacer"));
+        };
+        connect(&TouchPrefs::instance(), &TouchPrefs::changed, this, [this, updateHint] {
+            updateHint();
+            refreshActions();
+        });
+        updateHint();
+#ifdef Q_OS_ANDROID
+        connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState st) {
+            if (st == Qt::ApplicationSuspended || st == Qt::ApplicationHidden) saveRecovery();
+        });
+#endif
+    }
     connect(viewport_, &Viewport3D::statusText, this, [this](const QString& t) { statusPos_->setText(t); });
 
     connect(&playTimer_, &QTimer::timeout, this, [this] {
@@ -138,12 +222,16 @@ void MainWindow::buildActions() {
     }, "grid");
     registerUiAction("view.fit", tr("Ajustar lienzo a la ventana"), "Ctrl+0", [this] { canvas_->fitToView(); });
     registerUiAction("help.about", tr("Acerca de Xeldi"), "F1", [this] { about(); });
+    ed_.actions().add({"touch.stylus_only", tr("Solo el lápiz dibuja (rechazo de palma)").toStdString(), "", "", true},
+                      [] { TouchPrefs::instance().setStylusOnly(!TouchPrefs::instance().stylusOnly()); }, {},
+                      [] { return TouchPrefs::instance().stylusOnly(); });
 
     for (const Action& a : ed_.actions().all()) {
         auto* qa = new QAction(qs(a.info.label), this);
         if (!a.info.shortcut.empty()) qa->setShortcut(QKeySequence(qs(a.info.shortcut)));
         if (!a.info.icon.empty()) qa->setIcon(theme::icon(qs(a.info.icon)));
         qa->setCheckable(a.info.checkable || a.info.id == "view.grid");
+        if (a.info.id == "touch.stylus_only") qa->setIconText(tr("✎ Solo lápiz"));
         if (!a.info.shortcut.empty()) qa->setToolTip(qs(a.info.label) + "  (" + qs(a.info.shortcut) + ")");
         std::string id = a.info.id;
         connect(qa, &QAction::triggered, this, [this, id] { ed_.actions().trigger(id); });
@@ -172,42 +260,47 @@ void MainWindow::refreshActions() {
 }
 
 void MainWindow::buildMenus() {
+    // En tablet todo va dentro del boton ☰ (la barra de menus come espacio y es incomoda al dedo).
+    auto addMenu = [this](const QString& title) {
+        return tablet_ ? mainMenu_->addMenu(title) : menuBar()->addMenu(title);
+    };
     auto addAll = [this](QMenu* m, std::initializer_list<const char*> ids) {
         for (const char* id : ids) {
             if (std::string(id) == "-") m->addSeparator();
             else if (auto* a = act(id)) m->addAction(a);
         }
     };
-    addAll(menuBar()->addMenu(tr("&Archivo")),
+    addAll(addMenu(tr("&Archivo")),
            {"file.new", "file.open", "file.example", "-", "file.save", "file.save_as", "-", "file.import_png",
             "file.export_png", "file.export_sheet", "file.export_obj", "-", "file.quit"});
-    addAll(menuBar()->addMenu(tr("&Editar")), {"edit.undo", "edit.redo", "-", "color.swap", "brush.bigger",
+    addAll(addMenu(tr("&Editar")), {"edit.undo", "edit.redo", "-", "color.swap", "brush.bigger",
                                                "brush.smaller", "brush.pixel_perfect"});
-    addAll(menuBar()->addMenu(tr("&Herramientas")),
+    addAll(addMenu(tr("&Herramientas")),
            {"tool.pencil", "tool.eraser", "tool.line", "tool.rect", "tool.rect_filled", "tool.ellipse", "tool.fill",
             "tool.picker", "-", "tool3d.place", "tool3d.erase", "tool3d.paint", "tool3d.draw_plane",
             "tool3d.erase_plane", "tool3d.pick"});
-    addAll(menuBar()->addMenu(tr("&Capa")),
+    addAll(addMenu(tr("&Capa")),
            {"layer.add", "layer.duplicate", "layer.delete", "-", "layer.up", "layer.down"});
-    addAll(menuBar()->addMenu(tr("A&nimación")), {"anim.play", "frame.prev", "frame.next", "-", "frame.add",
+    addAll(addMenu(tr("A&nimación")), {"anim.play", "frame.prev", "frame.next", "-", "frame.add",
                                                   "frame.duplicate", "frame.delete", "-", "onion.toggle"});
-    addAll(menuBar()->addMenu(tr("&3D")),
+    addAll(addMenu(tr("&3D")),
            {"plane.add_front", "plane.add_side", "plane.add_top", "plane.delete", "-", "plane.prev", "plane.next",
             "plane.forward", "plane.back", "-", "plane.extrude", "project.front", "voxels.clear"});
-    auto* view = menuBar()->addMenu(tr("&Vista"));
+    auto* view = addMenu(tr("&Vista"));
     addAll(view, {"view.grid", "view.fit", "-", "view.front", "view.back", "view.right", "view.left", "view.top",
                   "view.iso", "view.toggle_ortho"});
     view->addSeparator();
+    if (tablet_) addAll(view, {"-", "touch.stylus_only"});
     auto* panels = view->addMenu(tr("Paneles"));
     for (auto* d : findChildren<QDockWidget*>()) panels->addAction(d->toggleViewAction());
-    addAll(menuBar()->addMenu(tr("A&yuda")), {"help.about"});
+    addAll(addMenu(tr("A&yuda")), {"help.about"});
 }
 
 void MainWindow::buildToolBars() {
     auto* tools = new QToolBar(tr("Herramientas"));
     tools->setObjectName("toolsBar");
     tools->setOrientation(Qt::Vertical);
-    tools->setIconSize(QSize(32, 32));
+    tools->setIconSize(tablet_ ? QSize(44, 44) : QSize(32, 32));
     tools->setMovable(false);
     auto sectionLabel = [](const QString& t) {
         auto* l = new QLabel(t);
@@ -219,20 +312,43 @@ void MainWindow::buildToolBars() {
     for (const char* id : {"tool.pencil", "tool.eraser", "tool.line", "tool.rect", "tool.rect_filled", "tool.ellipse",
                            "tool.fill", "tool.picker"})
         tools->addAction(act(id));
-    tools->addSeparator();
-    tools->addWidget(sectionLabel("3D"));
+    // En tablet las herramientas 3D van en una segunda columna: 14 botones grandes no caben en vertical.
+    QToolBar* tools3d = tools;
+    if (tablet_) {
+        tools3d = new QToolBar(tr("Herramientas 3D"));
+        tools3d->setObjectName("tools3dBar");
+        tools3d->setOrientation(Qt::Vertical);
+        tools3d->setIconSize(tools->iconSize());
+        tools3d->setMovable(false);
+    } else {
+        tools->addSeparator();
+    }
+    tools3d->addWidget(sectionLabel("3D"));
     for (const char* id :
          {"tool3d.place", "tool3d.erase", "tool3d.paint", "tool3d.draw_plane", "tool3d.erase_plane", "plane.extrude"})
-        tools->addAction(act(id));
+        tools3d->addAction(act(id));
     addToolBar(Qt::LeftToolBarArea, tools);
+    if (tools3d != tools) {
+        addToolBarBreak(Qt::LeftToolBarArea);
+        addToolBar(Qt::LeftToolBarArea, tools3d);
+    }
 
     auto* opts = new QToolBar(tr("Opciones"));
     opts->setObjectName("optionsBar");
     opts->setMovable(false);
-    opts->setIconSize(QSize(24, 24));
+    opts->setIconSize(tablet_ ? QSize(40, 40) : QSize(24, 24));
     auto* logo = new QLabel;
     logo->setPixmap(QPixmap(":/icons/hicolor/32x32/apps/xeldi.png"));
     logo->setToolTip("Xeldi");
+    if (tablet_) {
+        auto* menuBtn = new QToolButton;
+        menuBtn->setObjectName("menuButton");
+        menuBtn->setText(QStringLiteral("☰"));
+        menuBtn->setToolTip(tr("Menú"));
+        menuBtn->setPopupMode(QToolButton::InstantPopup);
+        menuBtn->setMenu(mainMenu_);
+        opts->addWidget(menuBtn);
+    }
     opts->addWidget(logo);
     auto* name = new QLabel(QStringLiteral(" Xeldi  "));
     name->setObjectName("title");
@@ -256,6 +372,18 @@ void MainWindow::buildToolBars() {
     opts->addAction(act("onion.toggle"));
     opts->addAction(act("anim.play"));
     opts->addAction(act("view.grid"));
+    if (tablet_) {
+        // Lo que en escritorio se hace con atajos de teclado, aqui con botones.
+        opts->addSeparator();
+        opts->addAction(act("frame.prev"));
+        opts->addAction(act("frame.next"));
+        opts->addAction(act("view.fit"));
+        opts->addSeparator();
+        opts->addAction(act("touch.stylus_only"));
+        for (QAction* a : {act("frame.prev"), act("frame.next"), act("view.fit")})
+            if (a && a->icon().isNull()) a->setIconText(a == act("frame.prev") ? "◀" : a == act("frame.next") ? "▶" : "⤢");
+        brush_->setMinimumWidth(110);
+    }
     addToolBar(Qt::TopToolBarArea, opts);
 }
 
@@ -264,8 +392,10 @@ void MainWindow::buildDocks() {
         auto* d = new QDockWidget(title, this);
         d->setObjectName(obj);
         d->setWidget(w);
-        d->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable |
-                       QDockWidget::DockWidgetClosable);
+        // En tablet no hay ventanas flotantes (no se pueden recuperar bien con el dedo).
+        d->setFeatures(tablet_ ? QDockWidget::DockWidgetClosable
+                               : QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable |
+                                     QDockWidget::DockWidgetClosable);
         addDockWidget(area, d);
         return d;
     };
@@ -274,6 +404,23 @@ void MainWindow::buildDocks() {
     auto* preview = dock(tr("▶ Preview idle"), "dockPreview", new PreviewPanel(ed_), Qt::RightDockWidgetArea);
     auto* scene = dock(tr("◆ Escena 3D"), "dockScene", new ScenePanel(ed_, viewport_), Qt::RightDockWidgetArea);
     auto* timeline = dock(tr("☰ Línea de tiempo"), "dockTimeline", new TimelinePanel(ed_), Qt::BottomDockWidgetArea);
+    if (tablet_) {
+        // Pantalla de tablet: paleta arriba y capas/escena/preview en pestanas debajo.
+        setTabPosition(Qt::RightDockWidgetArea, QTabWidget::North);
+        // Los paneles de la derecha usan toda la altura; la linea de tiempo queda bajo los lienzos.
+        setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
+        setCorner(Qt::TopRightCorner, Qt::RightDockWidgetArea);
+        tabifyDockWidget(layers, scene);
+        tabifyDockWidget(layers, preview);
+        layers->raise();
+        for (auto* d : {layers, palette, preview, scene}) d->setMinimumWidth(320);
+        // Tras el primer acomodo (antes de mostrar la ventana no hay tamanos reales).
+        QTimer::singleShot(0, this, [this, timeline, palette, layers] {
+            resizeDocks({timeline}, {210}, Qt::Vertical);
+            resizeDocks({palette, layers}, {300, 400}, Qt::Vertical);
+        });
+        return;
+    }
     resizeDocks({timeline}, {190}, Qt::Vertical);
     (void)palette;
     (void)preview;
@@ -284,7 +431,7 @@ void MainWindow::buildDocks() {
 }
 
 void MainWindow::updateTitle() {
-    QString name = ed_.filePath().empty() ? qs(ed_.doc().name) : QFileInfo(qs(ed_.filePath())).fileName();
+    QString name = ed_.filePath().empty() ? qs(ed_.doc().name) : displayName(qs(ed_.filePath()));
     setWindowTitle(QStringLiteral("%1%2 — Xeldi").arg(name, ed_.isModified() ? QStringLiteral(" •") : QString()));
 }
 
@@ -328,7 +475,11 @@ void MainWindow::newDocument() {
 }
 
 bool MainWindow::openFile(const QString& path) {
-    auto r = io::loadDocument(path.toStdString());
+    std::vector<std::uint8_t> bytes;
+    QString ioErr;
+    io::LoadResult r;
+    if (!readBytes(path, bytes, &ioErr)) r.error = ioErr.toStdString();
+    else r = io::deserializeDocument(bytes.data(), bytes.size());
     if (!r.ok) {
         QMessageBox::warning(this, tr("No se pudo abrir"), tr("%1\n\n%2").arg(path, qs(r.error)));
         return false;
@@ -347,22 +498,25 @@ void MainWindow::openDialog() {
 
 bool MainWindow::save() {
     if (ed_.filePath().empty()) return saveAs();
-    std::string err;
-    if (!io::saveDocument(ed_.doc(), ed_.filePath(), &err)) {
-        QMessageBox::warning(this, tr("No se pudo guardar"), qs(err));
+    QString err;
+    if (!writeBytes(qs(ed_.filePath()), io::serializeDocument(ed_.doc()), &err)) {
+        QMessageBox::warning(this, tr("No se pudo guardar"), err);
         return false;
     }
     ed_.markSaved();
-    statusInfo_->setText(tr("Guardado ✿"));
+    QFile::remove(recoveryPath());
+    showStatus(tr("Guardado ✿"));
     return true;
 }
 
 bool MainWindow::saveAs() {
     QString path = QFileDialog::getSaveFileName(this, tr("Guardar proyecto"), qs(ed_.doc().name) + ".xeldi", tr(kFilter));
     if (path.isEmpty()) return false;
-    if (!path.endsWith(".xeldi")) path += ".xeldi";
+    if (!isContentUri(path) && !path.endsWith(".xeldi")) path += ".xeldi";
     ed_.setFilePath(path.toStdString());
-    ed_.doc().name = QFileInfo(path).completeBaseName().toStdString();
+    QString base = displayName(path);
+    if (base.endsWith(".xeldi")) base.chop(6);
+    if (!base.isEmpty()) ed_.doc().name = base.toStdString();
     return save();
 }
 
@@ -387,8 +541,9 @@ void MainWindow::exportFramePng() {
     QString path = QFileDialog::getSaveFileName(this, tr("Exportar frame"), qs(ed_.doc().name) + ".png", tr("PNG (*.png)"));
     if (path.isEmpty()) return;
     auto sheet = io::buildSpritesheet(ed_.doc(), {ed_.currentFrame(), ed_.currentFrame(), 1, 0, 1});
-    std::string err;
-    if (!io::writePngFile(sheet.image, path.toStdString(), &err)) QMessageBox::warning(this, tr("Exportar"), qs(err));
+    QString err;
+    if (!writeBytes(path, io::encodePng(sheet.image), &err)) QMessageBox::warning(this, tr("Exportar"), err);
+    else showStatus(tr("Frame exportado ✿"));
 }
 
 void MainWindow::exportSpritesheet() {
@@ -414,11 +569,22 @@ void MainWindow::exportSpritesheet() {
     QString path = QFileDialog::getSaveFileName(this, tr("Exportar hoja de sprites"), qs(ed_.doc().name) + "_sheet.png",
                                                 tr("PNG (*.png)"));
     if (path.isEmpty()) return;
-    std::string err;
-    if (!io::exportSpritesheet(ed_.doc(), path.toStdString(), {0, -1, cols->value(), pad->value(), scale->value()}, &err))
-        QMessageBox::warning(this, tr("Exportar"), qs(err));
-    else
-        statusInfo_->setText(tr("Hoja de sprites + JSON exportados ✿"));
+    auto sheet = io::buildSpritesheet(ed_.doc(), {0, -1, cols->value(), pad->value(), scale->value()});
+    QString err;
+    if (!writeBytes(path, io::encodePng(sheet.image), &err)) {
+        QMessageBox::warning(this, tr("Exportar"), err);
+        return;
+    }
+    QString jsonPath = isContentUri(path)
+                           ? QFileDialog::getSaveFileName(this, tr("Guardar metadatos JSON"),
+                                                          qs(ed_.doc().name) + "_sheet.json", tr("JSON (*.json)"))
+                           : siblingPath(path, ".json");
+    if (jsonPath.isEmpty()) {
+        showStatus(tr("Hoja de sprites exportada (sin JSON) ✿"));
+        return;
+    }
+    if (!writeBytes(jsonPath, sheet.json, &err)) QMessageBox::warning(this, tr("Exportar"), err);
+    else showStatus(tr("Hoja de sprites + JSON exportados ✿"));
 }
 
 void MainWindow::exportObj() {
@@ -428,12 +594,17 @@ void MainWindow::exportObj() {
     }
     QString path = QFileDialog::getSaveFileName(this, tr("Exportar OBJ"), qs(ed_.doc().name) + ".obj", tr("Wavefront OBJ (*.obj)"));
     if (path.isEmpty()) return;
-    io::MeshStats st;
-    std::string err;
-    if (!io::exportObj(ed_.doc().scene.voxels, path.toStdString(), &st, &err))
-        QMessageBox::warning(this, tr("Exportar OBJ"), qs(err));
-    else
-        statusInfo_->setText(tr("OBJ exportado: %1 caras, %2 colores").arg(st.faces).arg(st.materials));
+    QString mtlPath = isContentUri(path)
+                          ? QFileDialog::getSaveFileName(this, tr("Guardar materiales MTL"), qs(ed_.doc().name) + ".mtl",
+                                                         tr("Materiales (*.mtl)"))
+                          : siblingPath(path, ".mtl");
+    QString mtlName = mtlPath.isEmpty() ? QString() : displayName(mtlPath);
+    std::string obj, mtl;
+    io::MeshStats st = io::buildObj(ed_.doc().scene.voxels, mtlName.toStdString(), obj, mtl);
+    QString err;
+    bool ok = writeBytes(path, obj, &err) && (mtlPath.isEmpty() || writeBytes(mtlPath, mtl, &err));
+    if (!ok) QMessageBox::warning(this, tr("Exportar OBJ"), err);
+    else showStatus(tr("OBJ exportado: %1 caras, %2 colores").arg(st.faces).arg(st.materials));
 }
 
 void MainWindow::about() {
@@ -444,6 +615,37 @@ void MainWindow::about() {
                    "<p>Capas, onion skin, línea de tiempo con tags y preview idle en bucle.</p>"
                    "<p>♥ Hecho con C++20 y Qt 6.</p>").arg(XELDI_VERSION));
     box.exec();
+}
+
+void MainWindow::showStatus(const QString& text) {
+    if (tablet_) statusPos_->setText(text);  // en tablet statusInfo_ lleva la ayuda de gestos
+    else statusInfo_->setText(text);
+}
+
+void MainWindow::saveRecovery() {
+    if (!ed_.isModified()) return;
+    QString err;
+    writeBytes(recoveryPath(), io::serializeDocument(ed_.doc()), &err);
+}
+
+bool MainWindow::restoreRecovery() {
+    QString path = recoveryPath();
+    if (!QFile::exists(path)) return false;
+    std::vector<std::uint8_t> bytes;
+    if (!readBytes(path, bytes, nullptr)) return false;
+    auto r = io::deserializeDocument(bytes.data(), bytes.size());
+    if (!r.ok) return false;
+    // La copia se conserva hasta que se guarde de verdad (save() la borra).
+    ed_.setDocument(std::move(r.document));
+    showStatus(tr("Se recuperó tu dibujo de la sesión anterior ♥"));
+    return true;
+}
+
+void MainWindow::loadStartupDocument() {
+#ifdef Q_OS_ANDROID
+    if (restoreRecovery()) return;
+#endif
+    loadExample();
 }
 
 void MainWindow::closeEvent(QCloseEvent* e) {

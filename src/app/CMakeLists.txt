@@ -4,6 +4,7 @@ set(CMAKE_AUTOMOC ON)
 # Interfaz de escritorio como libreria (la usa el ejecutable y la prueba de humo).
 add_library(xeldi_ui STATIC
   Theme.cpp
+  TouchInput.cpp
   QtBridge.cpp
   CanvasView2D.cpp
   Viewport3D.cpp
@@ -35,4 +36,16 @@ qt_add_resources(xeldi_ui "xeldi_art" PREFIX "/" BASE ${PROJECT_SOURCE_DIR}/asse
 
 target_link_libraries(xeldi PRIVATE xeldi_ui)
 set_target_properties(xeldi PROPERTIES OUTPUT_NAME xeldi)
-install(TARGETS xeldi RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+if(ANDROID)
+  # APK para tablets: `cmake --build <dir> --target apk` (ver docs/ANDROID.md).
+  math(EXPR XELDI_VERSION_CODE "${PROJECT_VERSION_MAJOR} * 10000 + ${PROJECT_VERSION_MINOR} * 100 + ${PROJECT_VERSION_PATCH}")
+  set_target_properties(xeldi PROPERTIES
+    QT_ANDROID_PACKAGE_SOURCE_DIR ${PROJECT_SOURCE_DIR}/android
+    QT_ANDROID_PACKAGE_NAME io.github.tania948.xeldi
+    QT_ANDROID_MIN_SDK_VERSION 28
+    QT_ANDROID_TARGET_SDK_VERSION 34
+    QT_ANDROID_VERSION_NAME ${PROJECT_VERSION}
+    QT_ANDROID_VERSION_CODE ${XELDI_VERSION_CODE})
+else()
+  install(TARGETS xeldi RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()

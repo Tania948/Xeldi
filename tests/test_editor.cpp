@@ -110,3 +110,26 @@ TEST("generar desde frames") {
 }
 
 TEST_MAIN()
+
+TEST("cancelar trazo 3D (dedo que se vuelve gesto) no deja rastro ni historial") {
+    Editor ed;
+    auto& cam = ed.camera();
+    applyViewPreset(cam, ViewPreset::Front);
+    cam.target = {0.5f, 0.5f, 0};
+    ed.setTool3D(Tool3D::PlaceVoxel);
+    ed.beginStroke3D({100, 100}, 200, 200);
+    CHECK(ed.strokeActive3D());
+    CHECK_EQ(int(ed.doc().scene.voxels.voxelCount()), 1);
+    ed.cancelStroke3D();
+    CHECK(!ed.strokeActive3D());
+    CHECK(ed.doc().scene.voxels.empty());
+    CHECK(!ed.history().canUndo());
+
+    ed.setTool3D(Tool3D::DrawOnPlane);
+    ed.beginStroke3D({100, 100}, 200, 200);
+    auto* pl = ed.doc().scene.activePlane();
+    CHECK(pl && !pl->pixels.isFullyTransparent());
+    ed.cancelStroke3D();
+    CHECK(pl->pixels.isFullyTransparent());
+    CHECK(!ed.history().canUndo());
+}

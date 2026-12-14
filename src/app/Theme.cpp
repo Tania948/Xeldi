@@ -24,7 +24,7 @@ QMenu::item:disabled { color: #B9A59A; }
 QMenu::separator { height: 2px; background: #E2D3C7; margin: 4px 6px; }
 
 QToolBar { background: #F7D6E0; border: none; spacing: 3px; padding: 4px; }
-QToolBar#toolsBar { border-right: 2px solid #5A3D52; }
+QToolBar#toolsBar, QToolBar#tools3dBar { border-right: 2px solid #5A3D52; }
 QToolBar#optionsBar { border-bottom: 2px solid #5A3D52; }
 QToolButton { background: transparent; border: 2px solid transparent; border-radius: 7px; padding: 3px; }
 QToolButton:hover { background: #FFF0F5; border-color: #E6B3B8; }
@@ -100,7 +100,34 @@ QLabel#title { color: #A775C9; font-weight: bold; }
 )QSS");
 }
 
-void apply(QApplication& app) {
+// Extra para tablet: objetivos tactiles de ~44 px, barras de desplazamiento gorditas
+// y casillas grandes. Mismos colores pastel.
+QString touchStyleSheet() {
+    return QStringLiteral(R"QSS(
+QToolButton { padding: 6px; border-radius: 10px; min-width: 40px; min-height: 40px; }
+QToolButton#menuButton { font-size: 22px; font-weight: bold; min-width: 48px; background: #FFF8FA;
+  border: 2px solid #5A3D52; border-bottom: 4px solid #5A3D52; }
+QToolButton#menuButton::menu-indicator { image: none; }
+QMenu::item { padding: 12px 30px 12px 16px; }
+QPushButton { padding: 8px 16px; min-height: 30px; border-radius: 10px; }
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox { min-height: 34px; padding: 4px 8px; }
+QSpinBox::up-button, QSpinBox::down-button { width: 30px; }
+QCheckBox { spacing: 10px; }
+QCheckBox::indicator { width: 24px; height: 24px; border-radius: 6px; }
+QListWidget::item { padding: 10px; }
+QSlider::groove:horizontal { height: 10px; border-radius: 5px; }
+QSlider::handle:horizontal { width: 26px; height: 26px; margin: -9px 0; border-radius: 8px; }
+QScrollBar:vertical { width: 22px; border-radius: 11px; }
+QScrollBar::handle:vertical { border-radius: 11px; min-height: 48px; }
+QScrollBar:horizontal { height: 22px; border-radius: 11px; }
+QScrollBar::handle:horizontal { border-radius: 11px; min-width: 48px; }
+QTabBar::tab { padding: 10px 18px; }
+QDockWidget::title { padding: 8px 10px; }
+QMainWindow::separator { width: 10px; height: 10px; }
+)QSS");
+}
+
+void apply(QApplication& app, bool touch) {
     app.setStyle(QStyleFactory::create("Fusion"));
     QPalette p;
     p.setColor(QPalette::Window, kBg);
@@ -117,16 +144,16 @@ void apply(QApplication& app) {
     app.setPalette(p);
     QFont f = app.font();
     f.setFamilies({"Nunito", "Quicksand", "Ubuntu", "Cantarell", "Noto Sans", "DejaVu Sans"});
-    f.setPointSize(10);
+    f.setPointSize(touch ? 13 : 10);
     app.setFont(f);
-    app.setStyleSheet(styleSheet());
+    app.setStyleSheet(touch ? styleSheet() + touchStyleSheet() : styleSheet());
 }
 
 QIcon icon(const QString& name) {
     QPixmap px(QStringLiteral(":/ui/%1.png").arg(name));
     if (px.isNull()) return {};
     QIcon ic;
-    for (int s : {1, 2, 3}) ic.addPixmap(px.scaled(16 * s, 16 * s, Qt::KeepAspectRatio, Qt::FastTransformation));
+    for (int s : {1, 2, 3, 4}) ic.addPixmap(px.scaled(16 * s, 16 * s, Qt::KeepAspectRatio, Qt::FastTransformation));
     return ic;
 }
 

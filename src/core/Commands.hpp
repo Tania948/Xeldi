@@ -179,6 +179,8 @@ public:
     PlaneStroke(Document& doc, int planeIndex);
     Image* target();
     std::unique_ptr<Command> finish(const std::string& label);
+    /// Restaura el bitmap del plano sin registrar nada.
+    void cancel();
 
 private:
     Document& doc_;

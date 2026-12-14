@@ -349,6 +349,17 @@ void Editor::endStroke3D() {
     lastPlanePx_.reset();
 }
 
+void Editor::cancelStroke3D() {
+    bool had = voxelStroke_ || planeStroke_;
+    if (voxelStroke_) voxelStroke_->cancel();
+    if (planeStroke_) planeStroke_->cancel();
+    voxelStroke_.reset();
+    planeStroke_.reset();
+    lastCell3d_.reset();
+    lastPlanePx_.reset();
+    if (had) notify(ChangeScene3D);
+}
+
 // ---------------------------------------------------------------------------
 // Operaciones
 // ---------------------------------------------------------------------------

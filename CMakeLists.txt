@@ -9,8 +9,13 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "" FORCE)
 endif()
 
-option(XELDI_BUILD_APP   "Construir la interfaz de escritorio (Qt 6)" ON)
-option(XELDI_BUILD_TESTS "Construir las pruebas" ON)
+option(XELDI_BUILD_APP   "Construir la interfaz (Qt 6; en Android genera el APK)" ON)
+if(ANDROID)
+  # Las pruebas corren en la compilacion de escritorio (incluida la interfaz de tablet).
+  option(XELDI_BUILD_TESTS "Construir las pruebas" OFF)
+else()
+  option(XELDI_BUILD_TESTS "Construir las pruebas" ON)
+endif()
 
 include(GNUInstallDirs)
 
@@ -26,7 +31,7 @@ if(XELDI_BUILD_TESTS)
   add_subdirectory(tests)
 endif()
 
-if(XELDI_BUILD_APP)
+if(XELDI_BUILD_APP AND NOT ANDROID)
   install(FILES packaging/linux/io.github.tania948.Xeldi.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
   install(FILES packaging/linux/io.github.tania948.Xeldi.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
   install(FILES packaging/linux/xeldi-mime.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/mime/packages RENAME xeldi.xml)
