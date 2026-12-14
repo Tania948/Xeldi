@@ -59,6 +59,8 @@ TEST("interfaz de tablet: dedos, pellizco, toques y lapiz") {
         CHECK(canvas && view3d);
         Editor& ed = w.editor();
         ed.setDocument(Document::createBlank(32, 32));
+        QApplication::processEvents();  // que se aplique el layout antes de calcular posiciones
+        w.grab();
         canvas->fitToView();
         const Document& d = ed.doc();
         ed.setPrimaryColor(0xE86A92FFu);
@@ -67,21 +69,28 @@ TEST("interfaz de tablet: dedos, pellizco, toques y lapiz") {
 
         // 1 dedo dibuja.
         QTest::touchEvent(canvas, screen).press(0, pixelPos(canvas, d, 4, 4));
+        QApplication::processEvents();
         QTest::touchEvent(canvas, screen).move(0, pixelPos(canvas, d, 10, 4));
+        QApplication::processEvents();
         QTest::touchEvent(canvas, screen).release(0, pixelPos(canvas, d, 10, 4));
+        QApplication::processEvents();
         const Image* cel = d.cel(ed.currentLayer(), 0);
         CHECK(cel && cel->pixel(7, 4) == 0xE86A92FFu);
         CHECK(ed.history().canUndo());
 
         // Toque con 2 dedos = deshacer.
         QTest::touchEvent(canvas, screen).press(0, QPoint(100, 100)).press(1, QPoint(200, 100));
+        QApplication::processEvents();
         QTest::touchEvent(canvas, screen).release(0, QPoint(100, 100)).release(1, QPoint(200, 100));
+        QApplication::processEvents();
         CHECK(d.cel(ed.currentLayer(), 0) == nullptr || d.cel(ed.currentLayer(), 0)->isFullyTransparent());
         CHECK(ed.history().canRedo());
 
         // Toque con 3 dedos = rehacer.
         QTest::touchEvent(canvas, screen).press(0, QPoint(100, 100)).press(1, QPoint(150, 100)).press(2, QPoint(200, 100));
+        QApplication::processEvents();
         QTest::touchEvent(canvas, screen).release(0, QPoint(100, 100)).release(1, QPoint(150, 100)).release(2, QPoint(200, 100));
+        QApplication::processEvents();
         CHECK(d.cel(ed.currentLayer(), 0) && d.cel(ed.currentLayer(), 0)->pixel(7, 4) == 0xE86A92FFu);
 
         // Pellizco con 2 dedos = zoom, sin pintar ni tocar el historial.
@@ -89,9 +98,12 @@ TEST("interfaz de tablet: dedos, pellizco, toques y lapiz") {
         float z0 = canvas->zoom();
         QPoint c(canvas->width() / 2, canvas->height() / 2);
         QTest::touchEvent(canvas, screen).press(0, c - QPoint(40, 0)).press(1, c + QPoint(40, 0));
+        QApplication::processEvents();
         for (int i = 1; i <= 10; ++i)
             QTest::touchEvent(canvas, screen).move(0, c - QPoint(40 + i * 12, 0)).move(1, c + QPoint(40 + i * 12, 0));
+        QApplication::processEvents();
         QTest::touchEvent(canvas, screen).release(0, c - QPoint(160, 0)).release(1, c + QPoint(160, 0));
+        QApplication::processEvents();
         CHECK(canvas->zoom() > z0 * 2.5f);
         CHECK(std::fabs(canvas->zoom() - std::round(canvas->zoom())) < 0.01f);  // zoom entero = pixeles nitidos
         CHECK(ed.history().undoLabel() == undoLabel);
@@ -116,8 +128,11 @@ TEST("interfaz de tablet: dedos, pellizco, toques y lapiz") {
         // Con "solo el lapiz dibuja", 1 dedo mueve el lienzo y no pinta.
         auto labelBefore = ed.history().undoLabel();
         QTest::touchEvent(canvas, screen).press(0, pixelPos(canvas, d, 16, 10));
+        QApplication::processEvents();
         QTest::touchEvent(canvas, screen).move(0, pixelPos(canvas, d, 20, 10));
+        QApplication::processEvents();
         QTest::touchEvent(canvas, screen).release(0, pixelPos(canvas, d, 20, 10));
+        QApplication::processEvents();
         CHECK(ed.history().undoLabel() == labelBefore);
         CHECK(d.cel(ed.currentLayer(), 0) == nullptr || d.cel(ed.currentLayer(), 0)->pixel(18, 10) == 0);
 
@@ -127,18 +142,25 @@ TEST("interfaz de tablet: dedos, pellizco, toques y lapiz") {
         std::size_t vox = ed.doc().scene.voxels.voxelCount();
         QPoint vc(view3d->width() / 2, view3d->height() / 2);
         QTest::touchEvent(view3d, screen).press(0, vc);
+        QApplication::processEvents();
         QTest::touchEvent(view3d, screen).release(0, vc);
+        QApplication::processEvents();
         CHECK(ed.doc().scene.voxels.voxelCount() != vox);
         QTest::touchEvent(view3d, screen).press(0, vc).press(1, vc + QPoint(80, 0));
+        QApplication::processEvents();
         QTest::touchEvent(view3d, screen).release(0, vc).release(1, vc + QPoint(80, 0));
+        QApplication::processEvents();
         CHECK_EQ(ed.doc().scene.voxels.voxelCount(), vox);
 
         // 3D: 2 dedos que se separan = zoom de camara, sin voxeles nuevos.
         float dist0 = ed.camera().distance;
         QTest::touchEvent(view3d, screen).press(0, vc - QPoint(30, 0)).press(1, vc + QPoint(30, 0));
+        QApplication::processEvents();
         for (int i = 1; i <= 6; ++i)
             QTest::touchEvent(view3d, screen).move(0, vc - QPoint(30 + i * 15, 0)).move(1, vc + QPoint(30 + i * 15, 0));
+        QApplication::processEvents();
         QTest::touchEvent(view3d, screen).release(0, vc - QPoint(120, 0)).release(1, vc + QPoint(120, 0));
+        QApplication::processEvents();
         CHECK(ed.camera().distance < dist0);
         CHECK_EQ(ed.doc().scene.voxels.voxelCount(), vox);
         w.grab();

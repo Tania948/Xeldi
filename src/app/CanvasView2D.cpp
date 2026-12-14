@@ -328,6 +328,8 @@ bool CanvasView2D::touchEvent(QTouchEvent* e) {
         if (touchMode_ == TouchMode::Draw && ed_.strokeActive2D()) {
             const auto& pts = e->points();
             QPointF last = pts.isEmpty() ? touch_.centroid() : pts.first().position();
+            // Un movimiento rapido puede llegar solo como "soltar": terminar la linea hasta ahi.
+            ed_.moveStroke2D(pointer(toCanvas(last), true));
             ed_.endStroke2D(pointer(toCanvas(last), true));
         } else if (touchMode_ == TouchMode::Navigate) {
             if (touch_.isTap() && touch_.maxFingers() == 2) ed_.undo();
