@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <!-- Manifiesto de Xeldi para Android (basado en la plantilla de Qt 6.8).
-     Los marcadores "-- %%INSERT_...%% --" los rellena androiddeployqt. -->
+     Los marcadores INSERT_... los rellena androiddeployqt. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.tania948.xeldi"
     android:installLocation="auto"
